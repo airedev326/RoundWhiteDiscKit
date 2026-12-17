@@ -2,6 +2,7 @@ import Foundation
 
 #if os(iOS) && canImport(CoreNFC)
 @preconcurrency import CoreNFC
+import os
 
 @available(iOS 17.0, *)
 public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
@@ -10,12 +11,14 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
     private var session: NFCTagReaderSession?
     private var continuation: CheckedContinuation<Libre3NFCScanResult, Error>?
     private var mode: Libre3NFCScanMode?
+    private let log = Logger(subsystem: "org.roundwhitedisc", category: "nfc")
 
     public func scan(mode: Libre3NFCScanMode) async throws -> Libre3NFCScanResult {
         guard NFCTagReaderSession.readingAvailable else {
             throw Libre3NFCError.readerUnavailable
         }
 
+        log.debug("scan start mode=\(String(describing: mode), privacy: .private)")
         return try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if self.continuation != nil {
@@ -48,6 +51,7 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
 
         switch result {
         case .success(let value):
+            log.debug("scan success command=\(String(describing: value.commandCode), privacy: .public)")
             session?.alertMessage = message ?? LocalizedString(
                 "Libre 3 NFC scan complete.",
                 comment: "NFC system sheet, generic success when no more specific message applies"
@@ -55,6 +59,7 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
             session?.invalidate()
             continuation?.resume(returning: value)
         case .failure(let error):
+            log.debug("scan failure: \(String(describing: error), privacy: .private)")
             session?.invalidate(errorMessage: message ?? String(describing: error))
             continuation?.resume(throwing: error)
         }
@@ -66,12 +71,10 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
                 throw Libre3NFCError.noTag
             }
 
-            let patchRaw = try await customCommand(
-                tag: tag,
-                code: 0xa1,
-                parameters: NFCActivationCommand.readPatchInfoCustomRequestParameters
+            let patchInfo = try await readPatchInfo(tag: tag)
+            log.debug(
+                "patch info state=0x\(String(format: "%02x", patchInfo.stateByte), privacy: .public) product=0x\(String(format: "%02x", patchInfo.productType), privacy: .public) generation=\(patchInfo.generation) region=\(patchInfo.region) security=\(patchInfo.securityVersion) fw=\(patchInfo.firmwareVersion, privacy: .public) wear=\(patchInfo.wearDurationMinutes)min warmup=\(patchInfo.warmupMinutes)min next=\(String(describing: patchInfo.recommendedCommandCode), privacy: .public) frame=\(Self.hex(patchInfo.raw), privacy: .private)"
             )
-            let patchInfo = try Libre3NFCPatchInfo(raw: patchRaw)
 
             switch mode {
             case .readPatchInfo:
@@ -157,6 +160,18 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
         }
     }
 
+    private func readPatchInfo(tag: NFCISO15693Tag) async throws -> Libre3NFCPatchInfo {
+        try await NFCPatchInfoReader.read { round, attempt in
+            let raw = try await customCommand(
+                tag: tag,
+                code: 0xa1,
+                parameters: NFCActivationCommand.readPatchInfoCustomRequestParameters
+            )
+            log.debug("A1 round \(round) attempt \(attempt) reply \(raw.count) bytes: \(Self.hex(raw), privacy: .private)")
+            return raw
+        }
+    }
+
     private func runActivationCommand(
         tag: NFCISO15693Tag,
         patchInfo: Libre3NFCPatchInfo,
@@ -170,11 +185,13 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
             timeSeconds: timeSeconds,
             receiverID: receiverID
         )
+        log.debug("activation send code=0x\(String(format: "%02x", commandCode.rawValue), privacy: .public) time=\(timeSeconds) params=\(Self.hex(parameters), privacy: .private)")
         let activationRaw = try await customCommand(
             tag: tag,
             code: commandCode.rawValue,
             parameters: parameters
         )
+        log.debug("activation reply \(activationRaw.count) bytes: \(Self.hex(activationRaw), privacy: .private)")
         let activation: Libre3NFCActivationResponse
         do {
             activation = try Libre3NFCActivationResponse(raw: activationRaw)
@@ -204,10 +221,17 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
                 requestFlags: [.highDataRate],
                 customCommandCode: Int(code),
                 customRequestParameters: parameters
-            ) { result in
+            ) { [weak self] result in
+                if case .failure(let error) = result {
+                    self?.log.debug("command 0x\(String(format: "%02x", code), privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                }
                 continuation.resume(with: result)
             }
         }
+    }
+
+    private static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
     }
 
     private static func defaultActivationTimeSeconds() -> UInt32 {
@@ -218,9 +242,12 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
 
 @available(iOS 17.0, *)
 extension Libre3NFCActivationReader: NFCTagReaderSessionDelegate {
-    public func tagReaderSessionDidBecomeActive(_ session: NFCTagReaderSession) {}
+    public func tagReaderSessionDidBecomeActive(_ session: NFCTagReaderSession) {
+        log.debug("session active")
+    }
 
     public func tagReaderSession(_ session: NFCTagReaderSession, didInvalidateWithError error: Error) {
+        log.debug("session invalidated: \(String(describing: error), privacy: .public)")
         lock.lock()
         let continuation = self.continuation
         self.continuation = nil
@@ -231,6 +258,7 @@ extension Libre3NFCActivationReader: NFCTagReaderSessionDelegate {
     }
 
     public func tagReaderSession(_ session: NFCTagReaderSession, didDetect tags: [NFCTag]) {
+        log.debug("detected \(tags.count) tag(s)")
         guard tags.count == 1, let tag = tags.first else {
             session.alertMessage = LocalizedString(
                 "More than one tag detected.",
@@ -245,12 +273,14 @@ extension Libre3NFCActivationReader: NFCTagReaderSessionDelegate {
             complete(.failure(Libre3NFCError.nonISO15693Tag))
             return
         }
+        log.debug("tag uid=\(Self.hex(isoTag.identifier), privacy: .private) manufacturer=0x\(String(format: "%02x", isoTag.icManufacturerCode), privacy: .public) icSerial=\(Self.hex(isoTag.icSerialNumber), privacy: .private)")
 
         Task { [weak self] in
             do {
                 try await session.connect(to: tag)
                 await self?.run(tag: isoTag, in: session)
             } catch {
+                self?.log.debug("connect failed: \(String(describing: error), privacy: .public)")
                 self?.complete(.failure(error))
             }
         }

@@ -59,9 +59,56 @@ final class NFCActivationCommandTests: XCTestCase {
         )
     }
 
+    func testAbbottCRC16MatchesStandardCheckValue() {
+        XCTAssertEqual(NFCActivationCommand.abbottCRC16(Data("123456789".utf8)), 0x89f6)
+    }
+
+    func testFrameCRCRejectsEverySingleBitError() {
+        let frame = Data(hexString: "00a50001000200010060541e020401040c04305252433938394151c6ca")
+        XCTAssertTrue(NFCFrameCRC.isValid(frame, bodyLength: 26))
+        for index in (frame.count - 26)..<frame.count {
+            for bit in 0..<8 {
+                var corrupted = frame
+                corrupted[index] ^= 1 << bit
+                XCTAssertFalse(NFCFrameCRC.isValid(corrupted, bodyLength: 26), "byte \(index) bit \(bit)")
+            }
+        }
+    }
+
+    func testFrameCRCRejectsAFrameShorterThanTheBody() {
+        XCTAssertFalse(NFCFrameCRC.isValid(Data([0x00, 0xa5, 0x01]), bodyLength: 16))
+    }
+
+    func testPatchInfoParserRejectsBadCRC() {
+        XCTAssertThrowsError(
+            try Libre3NFCPatchInfo(raw: Data(hexString: "00a50001000200010060541e020401040c04305252433938394151c6cb"))
+        )
+    }
+
+    func testActivationResponseParserRejectsBadCRC() {
+        XCTAssertThrowsError(
+            try Libre3NFCActivationResponse(raw: Data(hexString: "00a50058f9b8df22cc3225ec7200000000ad07"))
+        )
+    }
+
+    func testPatchInfoParserReadsTheBodyFromTheEndOfTheFrame() throws {
+        let capture = try Libre3NFCPatchInfo(
+            raw: Data(hexString: "00a50001000200010060541e020401040c04305252433938394151c6ca")
+        )
+        let withExtraByte = try Libre3NFCPatchInfo(
+            raw: Data(hexString: "00a5ff0001000200010060541e020401040c04305252433938394151c6ca")
+        )
+        XCTAssertEqual(withExtraByte.serialNumber, capture.serialNumber)
+        XCTAssertEqual(withExtraByte.stateByte, capture.stateByte)
+        XCTAssertEqual(withExtraByte.firmwareVersion, capture.firmwareVersion)
+        XCTAssertEqual(withExtraByte.wearDurationMinutes, capture.wearDurationMinutes)
+        XCTAssertEqual(withExtraByte.warmupMinutes, capture.warmupMinutes)
+        XCTAssertEqual(withExtraByte.securityVersion, capture.securityVersion)
+    }
+
     func testPatchInfoParserMatchesFreshAndActiveCaptures() throws {
         let fresh = try Libre3NFCPatchInfo(
-            raw: Data(hexString: "00a50001000200010060541e020401040c0130525243393839415151ff17")
+            raw: Data(hexString: "00a50001000200010060541e020401040c01305252433938394151ff17")
         )
         XCTAssertEqual(fresh.serialNumber, "0RRC989AQ")
         XCTAssertEqual(fresh.stateByte, 0x01)
