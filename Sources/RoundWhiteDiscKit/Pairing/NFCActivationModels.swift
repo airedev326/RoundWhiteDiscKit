@@ -1,5 +1,17 @@
 import Foundation
 
+enum NFCFrameCRC {
+    // The body is the last bodyLength bytes of the frame: data, then their CRC16, little-endian.
+    static func isValid(_ frame: Data, bodyLength: Int) -> Bool {
+        guard frame.count >= bodyLength, bodyLength > 2 else {
+            return false
+        }
+        let body = [UInt8](frame.suffix(bodyLength))
+        let stored = UInt16(body[bodyLength - 2]) | (UInt16(body[bodyLength - 1]) << 8)
+        return NFCActivationCommand.abbottCRC16(Data(body.dropLast(2))) == stored
+    }
+}
+
 public struct Libre3NFCPatchInfo: Sendable, Equatable {
     public let inputRaw: Data
     public let raw: Data
@@ -16,25 +28,34 @@ public struct Libre3NFCPatchInfo: Sendable, Equatable {
 
     public init(raw: Data) throws {
         let frame = Self.normalizeResponse(raw)
-        guard frame.count >= 29, frame[0] == 0x00, frame[1] == 0xa5 else {
+        guard frame.count >= 29, frame[0] == 0x00, frame[1] == 0xa5,
+              NFCFrameCRC.isValid(frame, bodyLength: 26) else {
             throw Libre3NFCError.invalidPatchInfo(raw)
         }
+        let body = frame.suffix(26)
         self.inputRaw = raw
         self.raw = frame
-        self.securityVersion = Self.u16(frame, 3)
-        self.region = Self.u16(frame, 5)
-        self.generation = Self.u16(frame, 7)
-        self.wearDurationMinutes = Self.u16(frame, 9)
-        self.firmwareVersion = "\(Self.byte(frame, 14)).\(Self.byte(frame, 13)).\(Self.byte(frame, 12)).\(Self.byte(frame, 11))"
-        self.productType = Self.byte(frame, 15)
-        self.warmupMinutes = UInt16(Self.byte(frame, 16)) * 5
-        self.stateByte = Self.byte(frame, 17)
-        let serialBytes = frame.subdata(in: (frame.startIndex + 18)..<(frame.startIndex + 27))
+        self.securityVersion = Self.u16(body, 0)
+        self.region = Self.u16(body, 2)
+        self.generation = Self.u16(body, 4)
+        self.wearDurationMinutes = Self.u16(body, 6)
+        self.firmwareVersion = "\(Self.byte(body, 11)).\(Self.byte(body, 10)).\(Self.byte(body, 9)).\(Self.byte(body, 8))"
+        self.productType = Self.byte(body, 12)
+        self.warmupMinutes = UInt16(Self.byte(body, 13)) * 5
+        self.stateByte = Self.byte(body, 14)
+        let serialBytes = body.subdata(in: (body.startIndex + 15)..<(body.startIndex + 24))
         self.serialNumber = String(data: serialBytes, encoding: .ascii) ?? Self.hex(serialBytes)
     }
 
     public var recommendedCommandCode: NFCActivationCommandCode {
         stateByte == 0x01 ? .activate : .switchReceiver
+    }
+
+    static func isFillerReply(_ reply: Data) -> Bool {
+        if reply == Data([0x00]) {
+            return false
+        }
+        return reply.allSatisfy { $0 == 0x00 } || reply.allSatisfy { $0 == 0xa5 }
     }
 }
 
@@ -80,7 +101,8 @@ public struct Libre3NFCActivationResponse: Sendable, Equatable {
 
     public init(raw: Data) throws {
         let frame = Self.normalizeResponse(raw)
-        guard frame.count == 19, frame[0] == 0x00, frame[1] == 0xa5, frame[2] == 0x00 else {
+        guard frame.count == 19, frame[0] == 0x00, frame[1] == 0xa5, frame[2] == 0x00,
+              NFCFrameCRC.isValid(frame, bodyLength: 16) else {
             throw Libre3NFCError.invalidActivationResponse(raw)
         }
         self.raw = frame

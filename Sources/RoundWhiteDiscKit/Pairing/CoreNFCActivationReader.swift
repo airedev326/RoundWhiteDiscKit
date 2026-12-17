@@ -160,9 +160,23 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
         }
     }
 
-    // When the sensor is busy, it fills the A1 reply with 0xA5. The vendor app sends A1 a maximum of 3 times.
+    private static let maxA1Attempts = 5
+
     private func readPatchInfo(tag: NFCISO15693Tag) async throws -> Libre3NFCPatchInfo {
-        let maxAttempts = 3
+        var round = 1
+        while true {
+            let raw = try await sendA1(tag: tag, round: round)
+            if let patchInfo = try? Libre3NFCPatchInfo(raw: raw) {
+                return patchInfo
+            }
+            if round == Self.maxA1Attempts {
+                return try Libre3NFCPatchInfo(raw: raw)
+            }
+            round += 1
+        }
+    }
+
+    private func sendA1(tag: NFCISO15693Tag, round: Int) async throws -> Data {
         var attempt = 1
         while true {
             let raw = try await customCommand(
@@ -170,12 +184,11 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
                 code: 0xa1,
                 parameters: NFCActivationCommand.readPatchInfoCustomRequestParameters
             )
-            log.debug("A1 attempt \(attempt) reply \(raw.count) bytes: \(Self.hex(raw), privacy: .public)")
-            if attempt < maxAttempts, !raw.isEmpty, raw.allSatisfy({ $0 == 0xa5 }) {
-                attempt += 1
-                continue
+            log.debug("A1 round \(round) attempt \(attempt) reply \(raw.count) bytes: \(Self.hex(raw), privacy: .public)")
+            if attempt == Self.maxA1Attempts || !Libre3NFCPatchInfo.isFillerReply(raw) {
+                return raw
             }
-            return try Libre3NFCPatchInfo(raw: raw)
+            attempt += 1
         }
     }
 

@@ -59,9 +59,45 @@ final class NFCActivationCommandTests: XCTestCase {
         )
     }
 
+    func testPatchInfoParserRejectsBadCRC() {
+        XCTAssertThrowsError(
+            try Libre3NFCPatchInfo(raw: Data(hexString: "00a50001000200010060541e020401040c04305252433938394151c6cb"))
+        )
+    }
+
+    func testActivationResponseParserRejectsBadCRC() {
+        XCTAssertThrowsError(
+            try Libre3NFCActivationResponse(raw: Data(hexString: "00a50058f9b8df22cc3225ec7200000000ad07"))
+        )
+    }
+
+    func testFillerReplyDetection() {
+        XCTAssertTrue(Libre3NFCPatchInfo.isFillerReply(Data()))
+        XCTAssertTrue(Libre3NFCPatchInfo.isFillerReply(Data([0xa5, 0xa5, 0xa5])))
+        XCTAssertTrue(Libre3NFCPatchInfo.isFillerReply(Data([0x00, 0x00])))
+        XCTAssertFalse(Libre3NFCPatchInfo.isFillerReply(Data([0x00])))
+        XCTAssertFalse(Libre3NFCPatchInfo.isFillerReply(Data([0x00, 0xa5, 0xa5])))
+        XCTAssertFalse(Libre3NFCPatchInfo.isFillerReply(Data([0x00, 0xa5, 0x01, 0x02])))
+    }
+
+    func testPatchInfoParserReadsTheBodyFromTheEndOfTheFrame() throws {
+        let capture = try Libre3NFCPatchInfo(
+            raw: Data(hexString: "00a50001000200010060541e020401040c04305252433938394151c6ca")
+        )
+        let withExtraByte = try Libre3NFCPatchInfo(
+            raw: Data(hexString: "00a5ff0001000200010060541e020401040c04305252433938394151c6ca")
+        )
+        XCTAssertEqual(withExtraByte.serialNumber, capture.serialNumber)
+        XCTAssertEqual(withExtraByte.stateByte, capture.stateByte)
+        XCTAssertEqual(withExtraByte.firmwareVersion, capture.firmwareVersion)
+        XCTAssertEqual(withExtraByte.wearDurationMinutes, capture.wearDurationMinutes)
+        XCTAssertEqual(withExtraByte.warmupMinutes, capture.warmupMinutes)
+        XCTAssertEqual(withExtraByte.securityVersion, capture.securityVersion)
+    }
+
     func testPatchInfoParserMatchesFreshAndActiveCaptures() throws {
         let fresh = try Libre3NFCPatchInfo(
-            raw: Data(hexString: "00a50001000200010060541e020401040c0130525243393839415151ff17")
+            raw: Data(hexString: "00a50001000200010060541e020401040c01305252433938394151ff17")
         )
         XCTAssertEqual(fresh.serialNumber, "0RRC989AQ")
         XCTAssertEqual(fresh.stateByte, 0x01)
