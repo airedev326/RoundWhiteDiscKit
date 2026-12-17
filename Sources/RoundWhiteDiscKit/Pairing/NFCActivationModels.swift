@@ -50,13 +50,6 @@ public struct Libre3NFCPatchInfo: Sendable, Equatable {
     public var recommendedCommandCode: NFCActivationCommandCode {
         stateByte == 0x01 ? .activate : .switchReceiver
     }
-
-    static func isFillerReply(_ reply: Data) -> Bool {
-        if reply == Data([0x00]) {
-            return false
-        }
-        return reply.allSatisfy { $0 == 0x00 } || reply.allSatisfy { $0 == 0xa5 }
-    }
 }
 
 private extension Libre3NFCPatchInfo {

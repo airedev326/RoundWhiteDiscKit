@@ -59,6 +59,26 @@ final class NFCActivationCommandTests: XCTestCase {
         )
     }
 
+    func testAbbottCRC16MatchesStandardCheckValue() {
+        XCTAssertEqual(NFCActivationCommand.abbottCRC16(Data("123456789".utf8)), 0x89f6)
+    }
+
+    func testFrameCRCRejectsEverySingleBitError() {
+        let frame = Data(hexString: "00a50001000200010060541e020401040c04305252433938394151c6ca")
+        XCTAssertTrue(NFCFrameCRC.isValid(frame, bodyLength: 26))
+        for index in (frame.count - 26)..<frame.count {
+            for bit in 0..<8 {
+                var corrupted = frame
+                corrupted[index] ^= 1 << bit
+                XCTAssertFalse(NFCFrameCRC.isValid(corrupted, bodyLength: 26), "byte \(index) bit \(bit)")
+            }
+        }
+    }
+
+    func testFrameCRCRejectsAFrameShorterThanTheBody() {
+        XCTAssertFalse(NFCFrameCRC.isValid(Data([0x00, 0xa5, 0x01]), bodyLength: 16))
+    }
+
     func testPatchInfoParserRejectsBadCRC() {
         XCTAssertThrowsError(
             try Libre3NFCPatchInfo(raw: Data(hexString: "00a50001000200010060541e020401040c04305252433938394151c6cb"))
@@ -69,15 +89,6 @@ final class NFCActivationCommandTests: XCTestCase {
         XCTAssertThrowsError(
             try Libre3NFCActivationResponse(raw: Data(hexString: "00a50058f9b8df22cc3225ec7200000000ad07"))
         )
-    }
-
-    func testFillerReplyDetection() {
-        XCTAssertTrue(Libre3NFCPatchInfo.isFillerReply(Data()))
-        XCTAssertTrue(Libre3NFCPatchInfo.isFillerReply(Data([0xa5, 0xa5, 0xa5])))
-        XCTAssertTrue(Libre3NFCPatchInfo.isFillerReply(Data([0x00, 0x00])))
-        XCTAssertFalse(Libre3NFCPatchInfo.isFillerReply(Data([0x00])))
-        XCTAssertFalse(Libre3NFCPatchInfo.isFillerReply(Data([0x00, 0xa5, 0xa5])))
-        XCTAssertFalse(Libre3NFCPatchInfo.isFillerReply(Data([0x00, 0xa5, 0x01, 0x02])))
     }
 
     func testPatchInfoParserReadsTheBodyFromTheEndOfTheFrame() throws {

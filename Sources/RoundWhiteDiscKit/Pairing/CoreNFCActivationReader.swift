@@ -18,7 +18,7 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
             throw Libre3NFCError.readerUnavailable
         }
 
-        log.debug("scan start mode=\(String(describing: mode), privacy: .public)")
+        log.debug("scan start mode=\(String(describing: mode), privacy: .private)")
         return try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if self.continuation != nil {
@@ -59,7 +59,7 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
             session?.invalidate()
             continuation?.resume(returning: value)
         case .failure(let error):
-            log.debug("scan failure: \(String(describing: error), privacy: .public)")
+            log.debug("scan failure: \(String(describing: error), privacy: .private)")
             session?.invalidate(errorMessage: message ?? String(describing: error))
             continuation?.resume(throwing: error)
         }
@@ -73,7 +73,7 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
 
             let patchInfo = try await readPatchInfo(tag: tag)
             log.debug(
-                "patch info state=0x\(String(format: "%02x", patchInfo.stateByte), privacy: .public) product=0x\(String(format: "%02x", patchInfo.productType), privacy: .public) generation=\(patchInfo.generation) region=\(patchInfo.region) security=\(patchInfo.securityVersion) fw=\(patchInfo.firmwareVersion, privacy: .public) wear=\(patchInfo.wearDurationMinutes)min warmup=\(patchInfo.warmupMinutes)min next=\(String(describing: patchInfo.recommendedCommandCode), privacy: .public) frame=\(Self.hex(patchInfo.raw), privacy: .public)"
+                "patch info state=0x\(String(format: "%02x", patchInfo.stateByte), privacy: .public) product=0x\(String(format: "%02x", patchInfo.productType), privacy: .public) generation=\(patchInfo.generation) region=\(patchInfo.region) security=\(patchInfo.securityVersion) fw=\(patchInfo.firmwareVersion, privacy: .public) wear=\(patchInfo.wearDurationMinutes)min warmup=\(patchInfo.warmupMinutes)min next=\(String(describing: patchInfo.recommendedCommandCode), privacy: .public) frame=\(Self.hex(patchInfo.raw), privacy: .private)"
             )
 
             switch mode {
@@ -160,35 +160,15 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
         }
     }
 
-    private static let maxA1Attempts = 5
-
     private func readPatchInfo(tag: NFCISO15693Tag) async throws -> Libre3NFCPatchInfo {
-        var round = 1
-        while true {
-            let raw = try await sendA1(tag: tag, round: round)
-            if let patchInfo = try? Libre3NFCPatchInfo(raw: raw) {
-                return patchInfo
-            }
-            if round == Self.maxA1Attempts {
-                return try Libre3NFCPatchInfo(raw: raw)
-            }
-            round += 1
-        }
-    }
-
-    private func sendA1(tag: NFCISO15693Tag, round: Int) async throws -> Data {
-        var attempt = 1
-        while true {
+        try await NFCPatchInfoReader.read { round, attempt in
             let raw = try await customCommand(
                 tag: tag,
                 code: 0xa1,
                 parameters: NFCActivationCommand.readPatchInfoCustomRequestParameters
             )
-            log.debug("A1 round \(round) attempt \(attempt) reply \(raw.count) bytes: \(Self.hex(raw), privacy: .public)")
-            if attempt == Self.maxA1Attempts || !Libre3NFCPatchInfo.isFillerReply(raw) {
-                return raw
-            }
-            attempt += 1
+            log.debug("A1 round \(round) attempt \(attempt) reply \(raw.count) bytes: \(Self.hex(raw), privacy: .private)")
+            return raw
         }
     }
 
@@ -205,13 +185,13 @@ public final class Libre3NFCActivationReader: NSObject, @unchecked Sendable {
             timeSeconds: timeSeconds,
             receiverID: receiverID
         )
-        log.debug("activation send code=0x\(String(format: "%02x", commandCode.rawValue), privacy: .public) time=\(timeSeconds) params=\(Self.hex(parameters), privacy: .public)")
+        log.debug("activation send code=0x\(String(format: "%02x", commandCode.rawValue), privacy: .public) time=\(timeSeconds) params=\(Self.hex(parameters), privacy: .private)")
         let activationRaw = try await customCommand(
             tag: tag,
             code: commandCode.rawValue,
             parameters: parameters
         )
-        log.debug("activation reply \(activationRaw.count) bytes: \(Self.hex(activationRaw), privacy: .public)")
+        log.debug("activation reply \(activationRaw.count) bytes: \(Self.hex(activationRaw), privacy: .private)")
         let activation: Libre3NFCActivationResponse
         do {
             activation = try Libre3NFCActivationResponse(raw: activationRaw)
